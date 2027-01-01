@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phone camera</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:#10262b;color:#f2f7f6;font:18px system-ui,sans-serif}
+main{height:100%;display:flex;flex-direction:column;justify-content:center;gap:14px;max-width:420px;margin:auto;padding:24px}
+button,input{font:inherit;padding:18px;border-radius:12px;border:2px solid #ffc857;width:100%}
+button{background:#ffc857;color:#10262b;font-weight:700}
+button.alt{background:transparent;color:#ffc857}
+input{background:#fff;color:#10262b;text-align:center;font-size:32px;letter-spacing:8px}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+#code{position:fixed;top:calc(12px + env(safe-area-inset-top));right:12px;background:#ffc857;color:#10262b;font-size:30px;font-weight:800;letter-spacing:4px;padding:8px 14px;border-radius:10px}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:16px 16px calc(16px + env(safe-area-inset-bottom));background:rgba(0,0,0,.65);display:grid;gap:10px;text-align:center}
+</style>
+</head>
+<body>
+<main id="home">
+  <h1>Phone camera</h1>
+  <button id="start">Start camera</button>
+  <button id="show" class="alt">Connect to code</button>
+  <form id="join" hidden>
+    <input id="entry" inputmode="numeric" maxlength="5" placeholder="00000" aria-label="5-digit code">
+    <p><button>Watch</button></p>
+  </form>
+  <p id="error" role="alert"></p>
+</main>
+<section id="live" hidden>
+  <video id="video" autoplay playsinline muted></video>
+  <div id="code" hidden></div>
+  <div id="bar"><span id="status"></span><button id="stop" class="alt">Stop</button></div>
+</section>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const PREFIX = 'myphonecam-v1-';
+let peer, stream, timer, viewers = new Set();
+
+const say = t => $('status').textContent = t;
+const newCode = () => String(crypto.getRandomValues(new Uint32Array(1))[0] % 100000).padStart(5, '0');
+function open() { $('home').hidden = true; $('live').hidden = false; $('error').textContent = ''; }
+function stop(message = '') {
+  clearTimeout(timer);
+  peer?.destroy(); peer = null;
+  stream?.getTracks().forEach(t => t.stop()); stream = null;
+  viewers.clear();
+  $('video').srcObject = null;
+  $('code').hidden = true; $('live').hidden = true; $('home').hidden = false;
+  $('error').textContent = message;
+}
+async function keepAwake() {
+  try { await navigator.wakeLock.request('screen'); } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden && peer) keepAwake(); });
+
+function host() {
+  const code = newCode();
+  peer = new Peer(PREFIX + code);
+  peer.on('open', () => {
+    $('code').textContent = code; $('code').hidden = false;
+    say('Ready. Enter this code on your other device.');
+  });
+  peer.on('connection', c => {
+    c.on('open', () => {
+      const call = peer.call(c.peer, stream);
+      viewers.add(call);
+      const count = () => say('Devices watching: ' + viewers.size);
+      count();
+      c.on('close', () => { viewers.delete(call); call.close(); count(); });
+    });
+  });
+  peer.on('disconnected', () => peer && !peer.destroyed && peer.reconnect());
+  peer.on('error', e => {
+    if (e.type === 'unavailable-id') { peer.destroy(); host(); }
+    else say('Connection problem (' + e.type + '). Press Stop and try again.');
+  });
+}
+
+$('start').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch {
+    $('error').textContent = 'Could not open the camera. Allow camera access, and open this page in Safari or Chrome over https.';
+    return;
+  }
+  open(); $('video').srcObject = stream; say('Getting your code…'); keepAwake(); host();
+};
+
+$('show').onclick = () => { $('join').hidden = false; $('entry').focus(); };
+
+$('join').onsubmit = e => {
+  e.preventDefault();
+  const code = $('entry').value.trim();
+  if (!/^\d{5}$/.test(code)) { $('error').textContent = 'Enter all 5 digits.'; return; }
+  open(); say('Connecting…'); keepAwake();
+  peer = new Peer();
+  peer.on('open', () => {
+    const c = peer.connect(PREFIX + code);
+    c.on('close', () => stop('The camera stopped.'));
+  });
+  peer.on('call', call => {
+    call.answer();
+    call.on('stream', s => {
+      clearTimeout(timer);
+      $('video').srcObject = s; $('video').play().catch(() => {});
+      say('Watching camera ' + code);
+    });
+    call.on('close', () => stop('The camera stopped.'));
+  });
+  peer.on('error', err => stop(err.type === 'peer-unavailable'
+    ? 'No camera has that code. Check the digits.'
+    : 'Could not connect (' + err.type + ').'));
+  timer = setTimeout(() => stop('Timed out. Try putting both devices on the same Wi-Fi.'), 20000);
+};
+
+$('stop').onclick = () => stop();
+</script>
+</body>
+</html>
